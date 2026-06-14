@@ -1,0 +1,16 @@
+services:
+  miniflux:
+    image: miniflux/miniflux:latest
+    container_name: miniflux
+    restart: always
+    ports:
+      - "${APP_PORT}:8080"
+    env_file:
+      - .env
+    networks:
+      - default_net
+
+networks:
+  default_net:
+    name: ${PANEL_NETWORK}
+    external: true
