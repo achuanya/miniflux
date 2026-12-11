@@ -1479,10 +1479,15 @@ var migrations = [...]func(tx *sql.Tx) error{
 			CREATE INDEX entry_tombstones_deleted_at_idx
 				ON entry_tombstones (deleted_at);
 
+			-- Some databases contain orphaned entries whose feed is gone,
+			-- e.g. restored from a dump without foreign key enforcement.
+			-- Skip them: their tombstones would be useless anyway, and the
+			-- rows are deleted just below.
 			INSERT INTO entry_tombstones (feed_id, hash, deleted_at)
 				SELECT feed_id, hash, changed_at
 				FROM entries
 				WHERE status = 'removed' AND hash <> ''
+					AND feed_id IN (SELECT id FROM feeds)
 				ON CONFLICT (feed_id, hash) DO NOTHING;
 
 			DELETE FROM entries WHERE status = 'removed';
@@ -1542,6 +1547,85 @@ var migrations = [...]func(tx *sql.Tx) error{
 			DROP INDEX IF EXISTS enclosures_user_entry_url_unique_idx;
 			CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx
 				ON enclosures (user_id, entry_id, encode(sha256(url::bytea), 'hex'));
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		_, err = tx.Exec(`
+			ALTER TABLE feeds ADD COLUMN language text not null default '';
+			ALTER TABLE entries ADD COLUMN language text not null default '';
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// entries_user_status_changed_idx(user_id, status, changed_at) is
+		// redundant: it is a strict prefix of
+		// entries_user_status_changed_published_idx(user_id, status,
+		// changed_at, published_at), which serves every query the shorter
+		// index could (including the history page and changed_at pagination).
+		_, err = tx.Exec(`
+			DROP INDEX IF EXISTS entries_user_status_changed_idx;
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// Index the raw SHA-256 digest (32 bytes) instead of its hex text
+		// encoding (64 bytes) to roughly halve this index on disk. The
+		// ON CONFLICT clause in createEnclosure uses the same expression.
+		_, err = tx.Exec(`
+			DROP INDEX IF EXISTS enclosures_user_entry_url_unique_idx;
+			CREATE UNIQUE INDEX enclosures_user_entry_url_unique_idx
+				ON enclosures (user_id, entry_id, sha256(url::bytea));
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		sql := `
+			ALTER TABLE integrations
+				ADD COLUMN gotify_enabled bool default 'f',
+				ADD COLUMN gotify_url text default '',
+				ADD COLUMN gotify_token text default '',
+				ADD COLUMN gotify_priority int default 0;
+		`
+		_, err = tx.Exec(sql)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// Keep only the SHA-256 digest of each API key, so a copy of the
+		// database is not enough to call the API. Existing keys keep
+		// working because the server hashes the X-Auth-Token header the
+		// same way before looking it up.
+		_, err = tx.Exec(`
+			ALTER TABLE api_keys ADD COLUMN token_hash bytea;
+			UPDATE api_keys SET token_hash = sha256(convert_to(token, 'UTF8'));
+			ALTER TABLE api_keys ALTER COLUMN token_hash SET NOT NULL;
+			CREATE UNIQUE INDEX api_keys_token_hash_idx ON api_keys (token_hash);
+			ALTER TABLE api_keys DROP COLUMN token;
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// Keep only the SHA-256 digest of the Fever API key, the
+		// md5(username:password) value that clients send with every
+		// request, so a copy of the database is not enough to call the
+		// Fever API. Existing Fever clients keep working.
+		_, err = tx.Exec(`
+			ALTER TABLE integrations ADD COLUMN fever_token_hash bytea;
+			UPDATE integrations SET fever_token_hash = sha256(convert_to(lower(fever_token), 'UTF8')) WHERE fever_token <> '';
+			ALTER TABLE integrations DROP COLUMN fever_token;
+			CREATE INDEX integrations_fever_token_hash_idx ON integrations (fever_token_hash);
+		`)
+		return err
+	},
+	func(tx *sql.Tx) (err error) {
+		// Per-feed Gotify is opt-in like ntfy, but feeds of users who already
+		// push to Gotify stay enabled so their notifications keep arriving.
+		_, err = tx.Exec(`
+			ALTER TABLE feeds
+				ADD COLUMN gotify_enabled boolean not null default false,
+				ADD COLUMN gotify_token text not null default '';
+			UPDATE feeds SET gotify_enabled = true
+				WHERE user_id IN (SELECT user_id FROM integrations WHERE gotify_enabled);
 		`)
 		return err
 	},

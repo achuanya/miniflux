@@ -4,7 +4,6 @@
 package api // import "miniflux.app/v2/internal/api"
 
 import (
-	json_parser "encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,8 +20,7 @@ func (h *handler) createCategoryHandler(w http.ResponseWriter, r *http.Request) 
 	userID := request.UserID(r)
 
 	var categoryCreationRequest model.CategoryCreationRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&categoryCreationRequest); err != nil {
-		response.JSONBadRequest(w, r, err)
+	if !decodeJSONBody(w, r, &categoryCreationRequest) {
 		return
 	}
 
@@ -61,8 +59,7 @@ func (h *handler) updateCategoryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var categoryModificationRequest model.CategoryModificationRequest
-	if err := json_parser.NewDecoder(r.Body).Decode(&categoryModificationRequest); err != nil {
-		response.JSONBadRequest(w, r, err)
+	if !decodeJSONBody(w, r, &categoryModificationRequest) {
 		return
 	}
 
@@ -112,14 +109,19 @@ func (h *handler) markCategoryAsReadHandler(w http.ResponseWriter, r *http.Reque
 func (h *handler) getCategoriesHandler(w http.ResponseWriter, r *http.Request) {
 	var categories model.Categories
 	var err error
-	includeCounts := request.QueryStringParam(r, "counts", "false")
 
-	if includeCounts == "true" {
+	if request.QueryBoolParam(r, "counts", false) {
 		user, userErr := h.store.UserByID(request.UserID(r))
 		if userErr != nil {
 			response.JSONServerError(w, r, userErr)
 			return
 		}
+
+		if user == nil {
+			response.JSONNotFound(w, r)
+			return
+		}
+
 		categories, err = h.store.CategoriesWithFeedCount(user.ID, user.CategoriesSortingOrder)
 	} else {
 		categories, err = h.store.Categories(request.UserID(r))
@@ -141,7 +143,12 @@ func (h *handler) removeCategoryHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if !h.store.CategoryIDExists(userID, categoryID) {
+	exists, err := h.store.CategoryIDExists(userID, categoryID)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	if !exists {
 		response.JSONNotFound(w, r)
 		return
 	}
@@ -160,6 +167,16 @@ func (h *handler) refreshCategoryHandler(w http.ResponseWriter, r *http.Request)
 	categoryID := request.RouteInt64Param(r, "categoryID")
 	if categoryID == 0 {
 		response.JSONBadRequest(w, r, errors.New("invalid category ID"))
+		return
+	}
+
+	exists, err := h.store.CategoryIDExists(userID, categoryID)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+	if !exists {
+		response.JSONNotFound(w, r)
 		return
 	}
 

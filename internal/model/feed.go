@@ -28,6 +28,7 @@ type Feed struct {
 	SiteURL                     string    `json:"site_url"`
 	Title                       string    `json:"title"`
 	Description                 string    `json:"description"`
+	Language                    string    `json:"language"`
 	CheckedAt                   time.Time `json:"checked_at"`
 	NextCheckAt                 time.Time `json:"next_check_at"`
 	EtagHeader                  string    `json:"etag_header"`
@@ -60,6 +61,8 @@ type Feed struct {
 	WebhookURL                  string    `json:"webhook_url"`
 	NtfyPriority                int       `json:"ntfy_priority"`
 	NtfyTopic                   string    `json:"ntfy_topic"`
+	GotifyEnabled               bool      `json:"gotify_enabled"`
+	GotifyToken                 string    `json:"gotify_token"`
 	PushoverPriority            int       `json:"pushover_priority"`
 	ProxyURL                    string    `json:"proxy_url"`
 

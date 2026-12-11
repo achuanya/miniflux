@@ -26,12 +26,16 @@ func resetPassword(store *storage.Storage) {
 	userModificationRequest := &model.UserModificationRequest{
 		Password: &password,
 	}
-	if validationErr := validator.ValidateUserModification(store, user.ID, userModificationRequest); validationErr != nil {
+	if validationErr := validator.ValidateUserModification(store, user, userModificationRequest); validationErr != nil {
 		printErrorAndExit(validationErr.Error())
 	}
 
 	user.Password = password
 	if err := store.UpdateUser(user); err != nil {
+		printErrorAndExit(err)
+	}
+
+	if err := store.RemoveUserWebSessionsExcept(user.ID, ""); err != nil {
 		printErrorAndExit(err)
 	}
 

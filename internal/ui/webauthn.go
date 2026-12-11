@@ -22,6 +22,7 @@ import (
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/ui/form"
 	"miniflux.app/v2/internal/ui/view"
+	"miniflux.app/v2/internal/urllib"
 )
 
 type WebAuthnUser struct {
@@ -241,6 +242,23 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 
+	// Possible sign of authenticator cloning. Don't block login, but log
+	// it and display it on the authentication settings page for the user.
+	// The stored flag is never cleared, so log it only once.
+	if validatedCredential.Authenticator.CloneWarning && !matchingCredential.Credential.Authenticator.CloneWarning {
+		slog.Warn("WebAuthn: signature counter did not increase, the passkey may have been copied",
+			slog.Bool("webauthn_clone_warning", true),
+			slog.String("client_ip", request.ClientIP(r)),
+			slog.String("user_agent", r.UserAgent()),
+			slog.Int64("user_id", user.ID),
+			slog.String("username", user.Username),
+			slog.String("passkey_name", matchingCredential.Name),
+			slog.String("passkey_handle", matchingCredential.HandleEncoded()),
+			slog.Uint64("stored_sign_count", uint64(matchingCredential.Credential.Authenticator.SignCount)),
+			slog.Uint64("received_sign_count", uint64(parsedResponse.Response.AuthenticatorData.Counter)),
+		)
+	}
+
 	slog.Info("User authenticated successfully with webauthn",
 		slog.Bool("authentication_successful", true),
 		slog.String("client_ip", request.ClientIP(r)),
@@ -260,7 +278,11 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response.NoContent(w, r)
+	redirectURL := request.QueryStringParam(r, "redirect_url", "")
+	if !urllib.IsRelativePath(redirectURL) {
+		redirectURL = h.basePath + "/" + user.DefaultHomePage
+	}
+	response.JSON(w, r, map[string]string{"redirect": redirectURL})
 }
 
 func (h *handler) renameCredential(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +319,7 @@ func (h *handler) renameCredential(w http.ResponseWriter, r *http.Request) {
 	view.Set("countUnread", navMetadata.CountUnread)
 	view.Set("countErrorFeeds", navMetadata.CountErrorFeeds)
 
-	response.HTML(w, r, view.Render("webauthn_rename"))
+	view.HTML(w, r, "webauthn_rename")
 }
 
 func (h *handler) saveCredential(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +357,7 @@ func (h *handler) saveCredential(w http.ResponseWriter, r *http.Request) {
 		navMetadata, _ := h.store.GetNavMetadata(user.ID)
 		v.Set("countUnread", navMetadata.CountUnread)
 		v.Set("countErrorFeeds", navMetadata.CountErrorFeeds)
-		response.HTML(w, r, v.Render("webauthn_rename"))
+		v.HTML(w, r, "webauthn_rename")
 		return
 	}
 
@@ -349,7 +371,7 @@ func (h *handler) saveCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response.HTMLRedirect(w, r, h.routePath("/settings"))
+	response.HTMLRedirect(w, r, h.routePath("/authentication"))
 }
 
 func (h *handler) deleteCredential(w http.ResponseWriter, r *http.Request) {

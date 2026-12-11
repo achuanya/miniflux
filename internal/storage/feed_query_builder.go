@@ -144,6 +144,7 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			f.site_url,
 			f.title,
 			f.description,
+			f.language,
 			f.etag_header,
 			f.last_modified_header,
 			f.user_id,
@@ -184,7 +185,9 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			f.pushover_enabled,
 			f.pushover_priority,
 			f.proxy_url,
-			f.ignore_entry_updates
+			f.ignore_entry_updates,
+			f.gotify_enabled,
+			f.gotify_token
 		FROM
 			feeds f
 		LEFT JOIN
@@ -226,6 +229,7 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			&feed.SiteURL,
 			&feed.Title,
 			&feed.Description,
+			&feed.Language,
 			&feed.EtagHeader,
 			&feed.LastModifiedHeader,
 			&feed.UserID,
@@ -267,6 +271,8 @@ func (f *feedQueryBuilder) GetFeeds() (model.Feeds, error) {
 			&feed.PushoverPriority,
 			&feed.ProxyURL,
 			&feed.IgnoreEntryUpdates,
+			&feed.GotifyEnabled,
+			&feed.GotifyToken,
 		)
 		if err != nil {
 			return nil, fmt.Errorf(`store: unable to fetch feeds row: %w`, err)

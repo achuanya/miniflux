@@ -201,7 +201,24 @@ func SanitizeHTML(baseURL, rawHTML string, sanitizerOptions *SanitizerOptions) s
 }
 
 func findAllowedIframeSourceDomain(iframeSourceURL string) (string, bool) {
-	iframeSourceDomain := urllib.DomainWithoutWWW(iframeSourceURL)
+	parsedURL, err := url.Parse(iframeSourceURL)
+	if err != nil {
+		return "", false
+	}
+
+	switch parsedURL.Scheme {
+	case "http", "https":
+		// Only web URLs are allowed for embedded content.
+	case "":
+		// Preserve support for protocol-relative iframe URLs.
+	default:
+		return "", false
+	}
+
+	iframeSourceDomain := strings.TrimPrefix(parsedURL.Host, "www.")
+	if iframeSourceDomain == "" {
+		return "", false
+	}
 
 	if _, ok := iframeAllowList[iframeSourceDomain]; ok {
 		return iframeSourceDomain, true
@@ -410,10 +427,16 @@ func rewriteIframeURL(link string) string {
 	case "player.vimeo.com":
 		// See https://help.vimeo.com/hc/en-us/articles/12426260232977-About-Player-parameters
 		if strings.HasPrefix(u.Path, "/video/") {
-			if len(u.RawQuery) > 0 {
-				return link + "&dnt=1"
+			// Edit the raw query so the other parameters keep their order and encoding.
+			var params []string
+			for param := range strings.SplitSeq(u.RawQuery, "&") {
+				key, _, _ := strings.Cut(param, "=")
+				if param != "" && key != "dnt" {
+					params = append(params, param)
+				}
 			}
-			return link + "?dnt=1"
+			u.RawQuery = strings.Join(append(params, "dnt=1"), "&")
+			return u.String()
 		}
 	}
 

@@ -57,8 +57,8 @@ func (c *configOptions) Validate() error {
 	}
 
 	if c.DisableLocalAuth() {
-		if c.OAuth2Provider() == "" && c.AuthProxyHeader() == "" {
-			return errors.New("DISABLE_LOCAL_AUTH is enabled but neither OAUTH2_PROVIDER nor AUTH_PROXY_HEADER is set. Please enable at least one authentication source")
+		if c.OAuth2Provider() == "" && c.AuthProxyHeader() == "" && !c.WebAuthn() {
+			return errors.New("DISABLE_LOCAL_AUTH is enabled but none of OAUTH2_PROVIDER, AUTH_PROXY_HEADER, or WEBAUTHN is set. Please enable at least one authentication source")
 		}
 	}
 
@@ -76,6 +76,10 @@ func (c *configOptions) Validate() error {
 
 	if (c.MetricsUsername() != "") != (c.MetricsPassword() != "") {
 		return errors.New("METRICS_USERNAME and METRICS_PASSWORD must both be provided")
+	}
+
+	if c.MetricsCollector() && !metricsSupported {
+		return errors.New("METRICS_COLLECTOR cannot be enabled: Prometheus support was disabled at build time with noprometheus")
 	}
 
 	if c.DatabaseMinConns() > c.DatabaseMaxConns() {

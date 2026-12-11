@@ -91,6 +91,7 @@ func (h *feverHandler) handleGroups(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result groupsResponse
+	result.Groups = make([]group, 0, len(categories))
 	for _, category := range categories {
 		result.Groups = append(result.Groups, group{ID: category.ID, Title: category.Title})
 	}
@@ -192,6 +193,7 @@ func (h *feverHandler) handleFavicons(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result faviconsResponse
+	result.Favicons = make([]favicon, 0, len(icons))
 	for _, i := range icons {
 		result.Favicons = append(result.Favicons, favicon{
 			ID:   i.ID,
@@ -241,6 +243,9 @@ func (h *feverHandler) handleItems(w http.ResponseWriter, r *http.Request) {
 	builder := h.store.NewEntryQueryBuilder(userID).
 		WithLimit(50)
 
+	// A with_ids list without valid IDs selects no item, rather than every item.
+	selectsNoItem := false
+
 	switch {
 	case request.HasQueryParam(r, "since_id"):
 		sinceID := request.QueryInt64Param(r, "since_id", 0)
@@ -250,46 +255,42 @@ func (h *feverHandler) handleItems(w http.ResponseWriter, r *http.Request) {
 				slog.Int64("since_id", sinceID),
 			)
 			builder = builder.AfterEntryID(sinceID)
-			builder = builder.WithSorting("id", "ASC")
 		}
+		builder = builder.WithSorting("id", "ASC")
 	case request.HasQueryParam(r, "max_id"):
 		maxID := request.QueryInt64Param(r, "max_id", 0)
-		if maxID == 0 {
-			slog.Debug("[Fever] Fetching most recent items",
-				slog.Int64("user_id", userID),
-			)
-			builder = builder.WithSorting("id", "DESC")
-		} else if maxID > 0 {
+		if maxID > 0 {
 			slog.Debug("[Fever] Fetching items before a given item ID",
 				slog.Int64("user_id", userID),
 				slog.Int64("max_id", maxID),
 			)
 			builder = builder.BeforeEntryID(maxID)
-			builder = builder.WithSorting("id", "DESC")
+		} else {
+			slog.Debug("[Fever] Fetching most recent items",
+				slog.Int64("user_id", userID),
+			)
 		}
+		builder = builder.WithSorting("id", "DESC")
 	case request.HasQueryParam(r, "with_ids"):
-		csvItemIDs := request.QueryStringParam(r, "with_ids", "")
-		if csvItemIDs != "" {
-			var itemIDs []int64
-
-			for strItemID := range strings.SplitSeq(csvItemIDs, ",") {
-				strItemID = strings.TrimSpace(strItemID)
-				itemID, _ := strconv.ParseInt(strItemID, 10, 64)
-				itemIDs = append(itemIDs, itemID)
-			}
-
-			builder = builder.WithEntryIDs(itemIDs...)
-		}
+		itemIDs := parseItemIDs(request.QueryStringParam(r, "with_ids", ""))
+		selectsNoItem = len(itemIDs) == 0
+		builder = builder.WithEntryIDs(itemIDs...).
+			WithSorting("id", "ASC")
 	default:
 		slog.Debug("[Fever] Fetching oldest items",
 			slog.Int64("user_id", userID),
 		)
+		builder = builder.WithSorting("id", "ASC")
 	}
 
-	entries, err := builder.GetEntries()
-	if err != nil {
-		response.JSONServerError(w, r, err)
-		return
+	var entries model.Entries
+	var err error
+	if !selectsNoItem {
+		entries, err = builder.GetEntries()
+		if err != nil {
+			response.JSONServerError(w, r, err)
+			return
+		}
 	}
 
 	result.Total, err = h.store.NewEntryQueryBuilder(userID).
@@ -406,6 +407,8 @@ func (h *feverHandler) handleWriteItems(w http.ResponseWriter, r *http.Request) 
 
 	entryID := request.FormInt64Value(r, "id")
 	if entryID <= 0 {
+		// Fever has no error response: an invalid item ID changes nothing.
+		response.JSON(w, r, newBaseResponse())
 		return
 	}
 
@@ -444,7 +447,11 @@ func (h *feverHandler) handleWriteItems(w http.ResponseWriter, r *http.Request) 
 			slog.Int64("user_id", userID),
 			slog.Int64("entry_id", entryID),
 		)
-		if err := h.store.ToggleStarred(userID, entryID); err != nil {
+		if entry.Starred {
+			break
+		}
+
+		if err := h.store.SetEntriesStarredState(userID, []int64{entryID}, true); err != nil {
 			response.JSONServerError(w, r, err)
 			return
 		}
@@ -463,7 +470,11 @@ func (h *feverHandler) handleWriteItems(w http.ResponseWriter, r *http.Request) 
 			slog.Int64("user_id", userID),
 			slog.Int64("entry_id", entryID),
 		)
-		if err := h.store.ToggleStarred(userID, entryID); err != nil {
+		if !entry.Starred {
+			break
+		}
+
+		if err := h.store.SetEntriesStarredState(userID, []int64{entryID}, false); err != nil {
 			response.JSONServerError(w, r, err)
 			return
 		}
@@ -490,6 +501,8 @@ func (h *feverHandler) handleWriteFeeds(w http.ResponseWriter, r *http.Request) 
 	)
 
 	if feedID <= 0 {
+		// Fever has no error response: an invalid feed ID changes nothing.
+		response.JSON(w, r, newBaseResponse())
 		return
 	}
 
@@ -509,21 +522,31 @@ before=? where ? is replaced with the Unix timestamp of the the local client’s
 */
 func (h *feverHandler) handleWriteGroups(w http.ResponseWriter, r *http.Request) {
 	userID := request.UserID(r)
-	groupID := request.FormInt64Value(r, "id")
 
-	if groupID < 0 {
+	// Group 0 marks every item as read, so it must be requested explicitly:
+	// a missing or invalid group ID changes nothing, as Fever has no error response.
+	groupID, err := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	if err != nil || groupID < 0 {
+		response.JSON(w, r, newBaseResponse())
 		return
 	}
 
-	var err error
+	beforeTimestamp := request.FormInt64Value(r, "before")
+	before := time.Unix(beforeTimestamp, 0)
 
-	if groupID == 0 {
+	switch {
+	case groupID == 0 && beforeTimestamp <= 0:
 		err = h.store.MarkAllAsRead(userID)
 		slog.Debug("[Fever] Mark all items as read",
 			slog.Int64("user_id", userID),
 		)
-	} else {
-		before := time.Unix(request.FormInt64Value(r, "before"), 0)
+	case groupID == 0:
+		err = h.store.MarkAllAsReadBeforeDate(userID, before)
+		slog.Debug("[Fever] Mark all items as read before a given date",
+			slog.Int64("user_id", userID),
+			slog.Time("before_ts", before),
+		)
+	default:
 		err = h.store.MarkCategoryAsRead(userID, groupID, before)
 		slog.Debug("[Fever] Mark group as read before a given date",
 			slog.Int64("user_id", userID),
@@ -538,6 +561,18 @@ func (h *feverHandler) handleWriteGroups(w http.ResponseWriter, r *http.Request)
 	}
 
 	response.JSON(w, r, newBaseResponse())
+}
+
+// parseItemIDs returns the positive IDs of a comma-separated list, skipping the other values.
+func parseItemIDs(list string) []int64 {
+	var itemIDs []int64
+	for value := range strings.SplitSeq(list, ",") {
+		itemID, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err == nil && itemID > 0 {
+			itemIDs = append(itemIDs, itemID)
+		}
+	}
+	return itemIDs
 }
 
 /*

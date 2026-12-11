@@ -21,11 +21,17 @@ type EntryQueryBuilder struct {
 	store           *Storage
 	args            []any
 	conditions      []string
-	sortExpressions []string
+	sortExpressions []entrySortExpression
 	limit           int
 	offset          int
 	fetchEnclosures bool
 	excludeContent  bool
+}
+
+type entrySortExpression struct {
+	column     string
+	direction  string
+	expression string
 }
 
 // WithEnclosures fetches enclosures for each entry.
@@ -51,9 +57,9 @@ func (e *EntryQueryBuilder) WithSearchQuery(query string) *EntryQueryBuilder {
 
 		// 0.0000001 = 0.1 / (seconds_in_a_day)
 
-		e.sortExpressions = append(e.sortExpressions,
-			fmt.Sprintf("ts_rank(document_vectors, websearch_to_tsquery($%d)) - extract (epoch from now() - published_at)::float * 0.0000001 DESC", nArgs),
-		)
+		e.sortExpressions = append(e.sortExpressions, entrySortExpression{
+			expression: fmt.Sprintf("ts_rank(document_vectors, websearch_to_tsquery($%d)) - extract (epoch from now() - published_at)::float * 0.0000001 DESC", nArgs),
+		})
 	}
 	return e
 }
@@ -191,27 +197,30 @@ func (e *EntryQueryBuilder) WithShareCodeNotEmpty() *EntryQueryBuilder {
 func (e *EntryQueryBuilder) WithSorting(column, direction string) *EntryQueryBuilder {
 	switch {
 	case strings.EqualFold(direction, "ASC"):
-		e.sortExpressions = append(e.sortExpressions, pq.QuoteIdentifier(column)+" ASC")
+		direction = "ASC"
 	case strings.EqualFold(direction, "DESC"):
-		e.sortExpressions = append(e.sortExpressions, pq.QuoteIdentifier(column)+" DESC")
+		direction = "DESC"
+	default:
+		return e
 	}
 
+	e.sortExpressions = append(e.sortExpressions, entrySortExpression{column: column, direction: direction})
 	return e
 }
 
-// WithLimit set the limit.
+// WithLimit sets the limit. A non-positive limit is clamped to
+// model.MaxEntryLimit so callers cannot request an unbounded result set.
 func (e *EntryQueryBuilder) WithLimit(limit int) *EntryQueryBuilder {
-	if limit > 0 {
-		e.limit = min(limit, model.MaxEntryLimit)
-	}
-	return e
+	return e.WithLimitAndMaximum(limit, model.MaxEntryLimit)
 }
 
 // WithLimitAndMaximum sets the limit, capped at the given maximum.
+// A non-positive limit is clamped to the maximum.
 func (e *EntryQueryBuilder) WithLimitAndMaximum(limit, maximum int) *EntryQueryBuilder {
-	if limit > 0 {
-		e.limit = min(limit, maximum)
+	if limit <= 0 || limit > maximum {
+		limit = maximum
 	}
+	e.limit = limit
 	return e
 }
 
@@ -258,7 +267,7 @@ func (e *EntryQueryBuilder) GetEntry() (*model.Entry, error) {
 		return nil, nil
 	}
 
-	entries[0].Enclosures, err = e.store.GetEnclosures(entries[0].ID)
+	entries[0].Enclosures, err = e.store.EnclosuresByEntryID(entries[0].ID)
 	if err != nil {
 		return nil, err
 	}
@@ -273,16 +282,33 @@ func (e *EntryQueryBuilder) GetEntries() (model.Entries, error) {
 }
 
 // GetEntriesWithCount returns a list of entries and the total count of matching
-// rows (ignoring limit/offset) in a single query using a window function.
-// This avoids a separate CountEntries() round-trip.
+// rows, ignoring limit and offset. It uses a window function for non-empty pages
+// and falls back to a separate count when the requested offset returns no rows.
 func (e *EntryQueryBuilder) GetEntriesWithCount() (model.Entries, int, error) {
-	return e.fetchEntries(true)
+	entries, total, err := e.fetchEntries(true)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if len(entries) == 0 && e.offset > 0 {
+		total, err = e.CountEntries()
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+
+	return entries, total, nil
 }
 
 // fetchEntries is the shared implementation for GetEntries and GetEntriesWithCount.
 // When withCount is true, count(*) OVER() is included in the SELECT and the total
 // count of matching rows is returned; otherwise the returned count is 0.
 func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, error) {
+	sorting, err := e.buildSorting(false)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	countColumn := ""
 	if withCount {
 		countColumn = "count(*) OVER(),"
@@ -308,10 +334,12 @@ func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, er
 			e.created_at,
 			e.changed_at,
 			e.tags,
+			e.language,
 			f.title as feed_title,
 			f.feed_url,
 			f.site_url,
 			f.description,
+			f.language,
 			f.checked_at,
 			f.category_id,
 			c.title as category_title,
@@ -339,7 +367,7 @@ func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, er
 			icons i ON i.id=fi.icon_id
 		INNER JOIN
 			users u ON u.id=e.user_id
-		WHERE ` + e.buildCondition() + " " + e.buildSorting()
+		WHERE ` + e.buildCondition() + " " + sorting
 
 	rows, err := e.store.db.Query(query, e.args...)
 	if err != nil {
@@ -378,10 +406,12 @@ func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, er
 			&entry.CreatedAt,
 			&entry.ChangedAt,
 			pq.Array(&entry.Tags),
+			&entry.Language,
 			&entry.Feed.Title,
 			&entry.Feed.FeedURL,
 			&entry.Feed.SiteURL,
 			&entry.Feed.Description,
+			&entry.Feed.Language,
 			&entry.Feed.CheckedAt,
 			&entry.Feed.Category.ID,
 			&entry.Feed.Category.Title,
@@ -433,7 +463,7 @@ func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, er
 	}
 
 	if e.fetchEnclosures && len(entryIDs) > 0 {
-		enclosures, err := e.store.GetEnclosuresForEntries(entryIDs)
+		enclosures, err := e.store.EnclosuresByEntryIDs(entryIDs)
 		if err != nil {
 			return nil, 0, fmt.Errorf("store: unable to fetch enclosures: %w", err)
 		}
@@ -450,6 +480,11 @@ func (e *EntryQueryBuilder) fetchEntries(withCount bool) (model.Entries, int, er
 
 // GetEntryIDs returns a list of entry IDs that match the condition.
 func (e *EntryQueryBuilder) GetEntryIDs() ([]int64, error) {
+	sorting, err := e.buildSorting(true)
+	if err != nil {
+		return nil, err
+	}
+
 	query := `
 		SELECT
 			e.id
@@ -459,7 +494,9 @@ func (e *EntryQueryBuilder) GetEntryIDs() ([]int64, error) {
 			feeds f
 		ON
 			f.id=e.feed_id
-		WHERE ` + e.buildCondition() + " " + e.buildSorting()
+		LEFT JOIN
+			categories c ON c.id=f.category_id
+		WHERE ` + e.buildCondition() + " " + sorting
 
 	rows, err := e.store.db.Query(query, e.args...)
 	if err != nil {
@@ -507,11 +544,34 @@ func (e *EntryQueryBuilder) buildCondition() string {
 	return strings.Join(e.conditions, " AND ")
 }
 
-func (e *EntryQueryBuilder) buildSorting() string {
-	var parts string
+func (e *EntryQueryBuilder) buildSorting(entryIDsOnly bool) (string, error) {
+	sortExpressions := make([]string, 0, len(e.sortExpressions))
+	for _, sorting := range e.sortExpressions {
+		if sorting.expression != "" {
+			sortExpressions = append(sortExpressions, sorting.expression)
+			continue
+		}
 
-	if len(e.sortExpressions) > 0 {
-		parts += " ORDER BY " + strings.Join(e.sortExpressions, ", ")
+		column := pq.QuoteIdentifier(sorting.column)
+		if entryIDsOnly {
+			// ID-only queries cannot rely on the SELECT aliases used by GetEntries.
+			switch sorting.column {
+			case "id", "status", "changed_at", "published_at", "created_at", "title", "author":
+				column = `"e".` + column
+			case "category_title":
+				column = `"c"."title"`
+			case "category_id":
+				column = `"f".` + column
+			default:
+				return "", fmt.Errorf("store: invalid entry ID sorting column: %q", sorting.column)
+			}
+		}
+		sortExpressions = append(sortExpressions, column+" "+sorting.direction)
+	}
+
+	var parts string
+	if len(sortExpressions) > 0 {
+		parts += " ORDER BY " + strings.Join(sortExpressions, ", ")
 	}
 
 	if e.limit > 0 {
@@ -522,7 +582,7 @@ func (e *EntryQueryBuilder) buildSorting() string {
 		parts += " OFFSET " + strconv.Itoa(e.offset)
 	}
 
-	return parts
+	return parts, nil
 }
 
 // NewEntryQueryBuilder returns a new EntryQueryBuilder.

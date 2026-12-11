@@ -23,13 +23,13 @@ type FeedForm struct {
 	KeeplistRules               string
 	BlockFilterEntryRules       string
 	KeepFilterEntryRules        string
-	Crawler                     bool
-	IgnoreEntryUpdates          bool
 	UserAgent                   string
 	Cookie                      string
 	CategoryID                  int64
 	Username                    string
 	Password                    string
+	AppriseServiceURLs          string
+	WebhookURL                  string
 	IgnoreHTTPCache             bool
 	AllowSelfSignedCertificates bool
 	FetchViaProxy               bool
@@ -37,15 +37,21 @@ type FeedForm struct {
 	NoMediaPlayer               bool
 	HideGlobally                bool
 	CategoryHidden              bool // Category has "hide_globally"
-	AppriseServiceURLs          string
-	WebhookURL                  string
-	DisableHTTP2                bool
-	NtfyEnabled                 bool
-	NtfyPriority                int
-	NtfyTopic                   string
-	PushoverEnabled             bool
-	PushoverPriority            int
-	ProxyURL                    string
+
+	NtfyEnabled  bool
+	NtfyPriority int
+	NtfyTopic    string
+
+	GotifyEnabled bool
+	GotifyToken   string
+
+	Crawler            bool
+	IgnoreEntryUpdates bool
+
+	DisableHTTP2     bool
+	PushoverEnabled  bool
+	PushoverPriority int
+	ProxyURL         string
 }
 
 // Merge updates the fields of the given feed.
@@ -82,6 +88,8 @@ func (f FeedForm) Merge(feed *model.Feed) *model.Feed {
 	feed.NtfyEnabled = f.NtfyEnabled
 	feed.NtfyPriority = f.NtfyPriority
 	feed.NtfyTopic = f.NtfyTopic
+	feed.GotifyEnabled = f.GotifyEnabled
+	feed.GotifyToken = f.GotifyToken
 	feed.PushoverEnabled = f.PushoverEnabled
 	feed.PushoverPriority = f.PushoverPriority
 	feed.ProxyURL = f.ProxyURL
@@ -136,6 +144,8 @@ func NewFeedForm(r *http.Request) *FeedForm {
 		NtfyEnabled:                 r.FormValue("ntfy_enabled") == "1",
 		NtfyPriority:                ntfyPriority,
 		NtfyTopic:                   r.FormValue("ntfy_topic"),
+		GotifyEnabled:               r.FormValue("gotify_enabled") == "1",
+		GotifyToken:                 r.FormValue("gotify_token"),
 		PushoverEnabled:             r.FormValue("pushover_enabled") == "1",
 		PushoverPriority:            pushoverPriority,
 		ProxyURL:                    r.FormValue("proxy_url"),

@@ -528,6 +528,31 @@ input::placeholder {
     padding-top: 2px;
 }
 
+/* Rule editor fields (scraper, content/URL rewrite, block/keep filters) are
+   essentially code, so render them monospaced and the same width as the filter
+   textareas. */
+input.code-input,
+textarea.code-input {
+    width: 350px;
+    max-width: 100%;
+    font-family: ui-monospace, Consolas, monospace;
+    /* Match the page's base text size; a bare <textarea> otherwise falls back to
+       the small UA monospace default. */
+    font-size: 1rem;
+}
+
+textarea.code-input {
+    resize: both;
+}
+
+/* Short, usually single-line rules: start compact and grow to fit their
+   content. field-sizing is ignored by older browsers, which fall back to the
+   rows attribute. */
+textarea.code-input-autogrow {
+    field-sizing: content;
+    min-height: 3.4em;
+}
+
 .form-label-row {
     display: flex;
 }
@@ -626,6 +651,15 @@ fieldset .buttons {
     margin-bottom: 15px;
 }
 
+.alert ul {
+    margin-top: 10px;
+    margin-left: 20px;
+}
+
+.alert li {
+    margin-bottom: 4px;
+}
+
 .alert-success {
     color: var(--alert-success-color);
     background-color: var(--alert-success-background-color);
@@ -647,6 +681,11 @@ fieldset .buttons {
     color: var(--alert-info-color);
     background-color: var(--alert-info-background-color);
     border-color: var(--alert-info-border-color);
+}
+
+.passkey-warning {
+    margin: 6px 0 0;
+    padding: 6px 10px;
 }
 
 /* Panel */
@@ -826,6 +865,12 @@ dialog {
     margin-bottom: 20px;
     padding: var(--item-padding);
     overflow: hidden;
+}
+
+.entry-item,
+.feed-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 100px;
 }
 
 .item.current-item {
@@ -1104,6 +1149,12 @@ article.category-has-unread {
 .entry-content h1, h2, h3, h4, h5, h6 {
     margin-top: 15px;
     margin-bottom: 10px;
+}
+
+.entry-content h1,
+.entry-content h2,
+.entry-content h3 {
+    line-height: 1.2;
 }
 
 .entry-content iframe,
